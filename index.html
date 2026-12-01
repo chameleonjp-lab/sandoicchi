@@ -2328,8 +2328,16 @@
       const isCurrent = () => mode === MODE.RESULT && lastResult === result && token === rankingReadToken;
       dom.retryRanking.hidden = true;
       dom.rankingList.textContent = t("rankLoading");
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      let timer;
       try {
-        const ranking = await fetchBestRanking();
+        const deadline = new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error("Ranking read timed out"));
+            controller?.abort();
+          }, 8000);
+        });
+        const ranking = await Promise.race([fetchBestRanking(controller?.signal), deadline]);
         if (!Array.isArray(ranking)) throw new Error("Invalid ranking response");
         if (isCurrent()) renderRanking(ranking);
       } catch (error) {
@@ -2338,6 +2346,8 @@
           dom.rankingList.textContent = t("rankReadFail");
           dom.retryRanking.hidden = false;
         }
+      } finally {
+        clearTimeout(timer);
       }
     }
 
@@ -2353,7 +2363,7 @@
       return normalizeSubmitResult(response, result);
     }
 
-    async function callRpc(functionName, payload) {
+    async function callRpc(functionName, payload, signal) {
       const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${functionName}`, {
         method: "POST",
         headers: {
@@ -2362,7 +2372,8 @@
           "Content-Type": "application/json",
           "Prefer": "return=representation"
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        ...(signal ? { signal } : {})
       });
 
       if (!response.ok) {
@@ -2424,12 +2435,12 @@
     // ============================================================
     // 14. ランキング取得
     // ============================================================
-    async function fetchBestRanking() {
+    async function fetchBestRanking(signal) {
       assertSupabaseReady();
       return callRpc("get_best_score_ranking", {
         p_game_slug: GAME_SLUG,
         p_limit: RESULT_BEST_RANKING_LIMIT
-      });
+      }, signal);
     }
 
     async function fetchFirstRanking() {
