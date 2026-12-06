@@ -481,6 +481,20 @@
       letter-spacing: -0.03em;
     }
 
+    .image-share-dialog {
+      width: min(90vw, 410px);
+      max-height: 86dvh;
+      overflow: auto;
+      border: 1px solid #af8054;
+      border-radius: 20px;
+      padding: 18px;
+      background: #fff9e6;
+      color: var(--ink);
+    }
+    .image-share-dialog::backdrop { background: #4c331788; }
+    .image-share-dialog :is(a, button) { margin-top: 8px; }
+    .image-share-dialog [hidden] { display:none; }
+
     .ranking-box {
       margin-top: 14px;
       padding: 12px;
@@ -850,6 +864,12 @@
       });
       document.querySelectorAll("[data-i18n-placeholder]").forEach(el => el.setAttribute("placeholder", t(el.dataset.i18nPlaceholder)));
       document.querySelectorAll("[data-i18n-label]").forEach(el => el.setAttribute("aria-label", t(el.dataset.i18nLabel)));
+      if (mode === MODE.RESULT && lastResult) {
+        renderResult(lastResult);
+        if (lastSubmitResponse) renderSubmitResult(lastSubmitResponse, lastResult);
+        prepareResultImage();
+        void loadResultRanking(lastResult);
+      }
     }
     const GAME_SLUG = "sandoicchi";
     const PUBLIC_URL = "https://chameleonjp-lab.github.io/sandoicchi/";
@@ -1100,6 +1120,8 @@
     let rankingReadToken = 0;
     let audioCtx = null;
     let lastResult = null;
+    let resultImageSequence = 0, resultImage = null, resultImageDialog = null;
+    let resultImageSharing = false;
     let lastSubmitResponse = null;
 
     const view = {
@@ -1227,7 +1249,7 @@
       $("btnResultHome").addEventListener("click", () => showScreen(MODE.HOME));
       $("btnErrorHome").addEventListener("click", () => showScreen(MODE.HOME));
       $("btnShareHome").addEventListener("click", () => openXShare(buildHomeShareText()));
-      $("btnShareResult").addEventListener("click", () => openXShare(buildResultShareText(lastResult)));
+      $("btnShareResult").addEventListener("click", shareResultImage);
 
       dom.homeOtherGames.href = OTHER_GAMES_URL;
       dom.resultOtherGames.href = OTHER_GAMES_URL;
@@ -1324,6 +1346,7 @@
     // 6. ゲーム初期化
     // ============================================================
     function showScreen(nextMode) {
+      if (nextMode !== MODE.RESULT) discardResultImage();
       stopLoop();
       mode = nextMode;
       Object.values(screens).forEach((screen) => screen.classList.remove("active"));
@@ -1418,6 +1441,7 @@
     }
 
     function resetGame(name) {
+      discardResultImage();
       rankingSubmitted = false;
       lastSubmitResponse = null;
       lastResult = null;
@@ -2200,6 +2224,7 @@
       renderResult(lastResult);
       Object.values(screens).forEach((screen) => screen.classList.remove("active"));
       screens.result.classList.add("active");
+      prepareResultImage();
       void submitAndLoadRanking(lastResult);
     }
 
@@ -2296,6 +2321,7 @@
           if (isCurrent()) {
             lastSubmitResponse = submitResult;
             renderSubmitResult(submitResult, result);
+            if (submitResult.state === "accepted") prepareResultImage();
           }
         } catch (error) {
           console.warn(error);
@@ -2515,6 +2541,185 @@
     // ============================================================
     // 15. シェア
     // ============================================================
+    const SHARE_IMAGE_TEXT = {
+      ja: ["画像を保存","Xの投稿画面を開く","保存した画像をXに添付してください。","結果画像を準備中です。","画像を用意できませんでした。もう一度お試しください。"],
+      en: ["Save image","Open composer on X","Attach the saved image in X.","Preparing result image.","Could not prepare the image. Try again."],
+      es: ["Guardar imagen","Abrir publicación en X","Adjunta la imagen guardada en X.","Preparando la imagen.","No se pudo preparar la imagen. Inténtalo de nuevo."],
+      "pt-BR": ["Salvar imagem","Abrir publicação no X","Anexe a imagem salva no X.","Preparando a imagem.","Não foi possível preparar a imagem. Tente novamente."],
+      "zh-Hans": ["保存图片","打开 X 发布页面","请在 X 中添加保存的图片。","正在生成结果图片。","无法生成图片，请重试。"],
+      fr: ["Enregistrer l’image","Ouvrir la publication sur X","Joignez l’image enregistrée sur X.","Préparation de l’image.","Impossible de générer l’image. Réessayez."],
+      de: ["Bild speichern","Beitrag auf X öffnen","Hänge das gespeicherte Bild auf X an.","Ergebnisbild wird erstellt.","Das Bild konnte nicht erstellt werden. Versuche es erneut."],
+      ko: ["이미지 저장","X 작성 화면 열기","저장한 이미지를 X에 첨부하세요.","결과 이미지 준비 중.","이미지를 준비하지 못했습니다. 다시 시도해 주세요."],
+      ru: ["Сохранить изображение","Открыть публикацию в X","Прикрепите сохранённое изображение в X.","Подготовка изображения.","Не удалось подготовить изображение. Повторите попытку."],
+      it: ["Salva immagine","Apri il post su X","Allega l’immagine salvata su X.","Preparazione dell’immagine.","Impossibile preparare l’immagine. Riprova."],
+      "zh-Hant": ["儲存圖片","開啟 X 發佈頁面","請在 X 裡附上儲存的圖片。","正在產生結果圖片。","無法產生圖片，請重試。"],
+      id: ["Simpan gambar","Buka kiriman di X","Lampirkan gambar yang disimpan di X.","Menyiapkan gambar hasil.","Gambar tidak dapat disiapkan. Coba lagi."],
+      tr: ["Görseli kaydet","X gönderi ekranını aç","Kaydedilen görseli X’te gönderiye ekle.","Sonuç görseli hazırlanıyor.","Görsel hazırlanamadı. Tekrar dene."],
+      vi: ["Lưu ảnh","Mở trình soạn bài trên X","Đính kèm ảnh đã lưu trên X.","Đang chuẩn bị ảnh kết quả.","Không thể tạo ảnh. Vui lòng thử lại."],
+      th: ["บันทึกรูปภาพ","เปิดหน้าเขียนโพสต์บน X","แนบรูปที่บันทึกไว้ใน X","กำลังเตรียมรูปผลลัพธ์","สร้างรูปไม่สำเร็จ โปรดลองอีกครั้ง"]
+    };
+    function discardResultImage(keepDialog = false) {
+      ++resultImageSequence;
+      resultImageSharing = false;
+      if (resultImage?.url) URL.revokeObjectURL(resultImage.url);
+      resultImage = null;
+      if (resultImageDialog && !keepDialog) {
+        resultImageDialog.remove();
+        resultImageDialog = null;
+      }
+      $("btnShareResult").removeAttribute("data-image-state");
+    }
+    function resultImageCanvas(result, confirmed) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1000; canvas.height = confirmed ? 1120 : 910;
+      const c = canvas.getContext("2d");
+      if (!c) return null;
+      const background = c.createLinearGradient(0, 0, 0, canvas.height);
+      background.addColorStop(0, "#fff8e2");
+      background.addColorStop(1, "#f2be70");
+      c.fillStyle = background; c.fillRect(0, 0, canvas.width, canvas.height);
+      function box(x, y, w, h, radius, color, stroke) {
+        roundRect(c, x, y, w, h, radius);
+        c.fillStyle = color; c.fill();
+        c.strokeStyle = stroke; c.lineWidth = 2; c.stroke();
+      }
+      function ink(text, x, y, width, size, color, align = "left", weight = 750) {
+        c.textAlign = align;
+        c.font = weight + " " + size + "px system-ui, sans-serif";
+        const actual = c.measureText(text).width;
+        if (actual > width) c.font = weight + " " + Math.max(15, Math.floor(size * width / actual)) + "px system-ui, sans-serif";
+        c.fillStyle = color; c.fillText(text, x, y, width);
+      }
+      c.textBaseline = "middle";
+      box(42, 34, 916, canvas.height - 68, 38, "#fff9e6", "#bf975f");
+      ink(t("title"), 84, 112, 828, 60, "#432718", "left", 900);
+      ink(t(result.retired ? "retired" : "finished"), 500, 216, 780, 37, "#795338", "center");
+      ink(t("score"), 500, 281, 760, 33, "#795338", "center");
+      ink(t("points", {n:result.score}), 500, 362, 790, 98, "#813c19", "center", 920);
+      const rows = [
+        [t("completed"),t("items",{n:result.sandwiches})],
+        [t("perfect"),t("times",{n:result.perfect})],
+        [t("overhang"),t("times",{n:result.overhang})],
+        [t("fall"),t("times",{n:result.falls})],
+        [t("height"),t("tiers",{n:result.maxHeight})]
+      ];
+      rows.forEach(([label,value],i) => {
+        const all = i === 4, x = 83 + i % 2 * 426, y = 451 + Math.floor(i/2)*128, w = all ? 834 : 408;
+        box(x,y,w,112,21,"#fff2d6","#e1c59c");
+        ink(label,x+w/2,y+32,w-42,29,"#795338","center");
+        ink(value,x+w/2,y+76,w-42,48,"#432718","center",880);
+      });
+      if (confirmed) {
+        box(83,835,834,218,24,"#fff4dc","#e1c59c");
+        const badge = [confirmed.isFirstPlay ? t("firstRecord") : "",confirmed.isNewBest ? t("bestImproved") : ""].filter(Boolean).join(" / ");
+        if (badge) ink(badge,110,875,780,32,"#3b7045","left",850);
+        ink(t("firstScore")+": "+formatScore(confirmed.firstScore),110,928,385,31,"#432718");
+        ink(t("bestScore")+": "+formatScore(confirmed.bestScore),900,928,390,31,"#432718","right");
+        ink(t("plays",{n:confirmed.playCount}),110,1000,780,30,"#795338");
+      }
+      return canvas;
+    }
+    function prepareResultImage() {
+      if (mode !== MODE.RESULT || !lastResult) return;
+      const current = lastResult, lang = locale;
+      const receipt = lastSubmitResponse?.state === "accepted" ? lastSubmitResponse : null;
+      const old = resultImage;
+      if (old?.current === current && old?.lang === lang && old?.receipt === receipt && old.status !== "failed") return;
+      const priorDialog = resultImageDialog;
+      const keepDialog = Boolean(priorDialog && old?.current === current && old.lang === lang);
+      discardResultImage(keepDialog);
+      if (priorDialog && !keepDialog) $("btnShareResult").focus({preventScroll:true});
+      const sequence = resultImageSequence;
+      const state = {current,lang,receipt,status:"preparing",file:null,url:null};
+      resultImage = state;
+      function status(next) {
+        state.status = next;
+        $("btnShareResult").dataset.imageState = next;
+        if (resultImageDialog) updateResultImageDialog(state);
+      }
+      status("preparing");
+      Promise.resolve(document.fonts?.ready).then(() => {
+        if (sequence !== resultImageSequence) return;
+        const canvas = resultImageCanvas(current,receipt);
+        if (!canvas) { status("failed"); return; }
+        canvas.toBlob(blob => {
+          if (sequence !== resultImageSequence) return;
+          if (!blob?.size) { status("failed"); return; }
+          try {
+            state.file = new File([blob],"sandoicchi-result.png",{type:"image/png"});
+            state.url = URL.createObjectURL(blob);
+            status("ready");
+          } catch { status("failed"); }
+        },"image/png");
+      }).catch(() => { if (sequence === resultImageSequence) status("failed"); });
+    }
+    function updateResultImageDialog(state) {
+      const lang = SHARE_IMAGE_TEXT[state.lang] || SHARE_IMAGE_TEXT.en;
+      const message = resultImageDialog.querySelector("p");
+      const save = resultImageDialog.querySelector("[download]");
+      message.textContent = lang[state.status === "ready" ? 2 : state.status === "failed" ? 4 : 3];
+      save.hidden = !state.url;
+      if (state.url) save.href = state.url; else save.removeAttribute("href");
+    }
+    function showResultImageFallback(state, automatic) {
+      if (resultImageDialog) resultImageDialog.remove();
+      const dialog = document.createElement("dialog");
+      resultImageDialog = dialog;
+      dialog.className = "image-share-dialog";
+      const lang = SHARE_IMAGE_TEXT[state.lang] || SHARE_IMAGE_TEXT.en;
+      const message = document.createElement("p");
+      message.setAttribute("role","status");
+      message.id = "shareImageStatus";
+      dialog.setAttribute("aria-describedby",message.id);
+      const save = document.createElement("a");
+      save.className = "btn secondary"; save.download = "sandoicchi-result.png"; save.textContent = lang[0];
+      const intent = document.createElement("a");
+      const x = new URL("https://x.com/intent/post");
+      x.searchParams.set("text",buildResultShareText(state.current));
+      intent.href = x.href; intent.target = "_blank"; intent.rel = "noopener noreferrer";
+      intent.className = "btn primary"; intent.textContent = lang[1];
+      const close = document.createElement("button");
+      close.className = "btn ghost"; close.type = "button"; close.textContent = t("shareCopyClose");
+      function cleanup() {
+        if (resultImageDialog !== dialog) return;
+        resultImageDialog = null; dialog.remove();
+        $("btnShareResult").focus({preventScroll:true});
+      }
+      close.onclick = () => { if (typeof dialog.close === "function" && dialog.open) dialog.close(); cleanup(); };
+      dialog.addEventListener("close",cleanup,{once:true});
+      dialog.addEventListener("keydown",e => { if(e.key==="Escape" && typeof dialog.showModal!=="function") cleanup(); });
+      dialog.append(message,save,intent,close);
+      document.body.append(dialog);
+      updateResultImageDialog(state);
+      try { dialog.showModal(); } catch { dialog.setAttribute("open",""); }
+      if (automatic && state.url) {
+        save.click();
+        try { window.open(x.href,"_blank","noopener,noreferrer"); } catch { /* The manual composer link remains. */ }
+      }
+    }
+    function shareResultImage() {
+      if (mode !== MODE.RESULT || !lastResult || resultImageSharing) return;
+      if (!resultImage || resultImage.status === "failed") prepareResultImage();
+      const state = resultImage, sequence = resultImageSequence;
+      if (!state) return;
+      if (!state.file) { showResultImageFallback(state,false); return; }
+      const full = buildResultShareText(state.current);
+      const text = full.endsWith("\n"+PUBLIC_URL) ? full.slice(0,-1-PUBLIC_URL.length) : full;
+      const data = {files:[state.file],text,url:PUBLIC_URL};
+      let supported = false;
+      try { supported = typeof navigator.share === "function" && navigator.canShare?.(data) === true; } catch {}
+      if (!supported) { showResultImageFallback(state,true); return; }
+      resultImageSharing = true;
+      const complete = (failed,error) => {
+        if (sequence !== resultImageSequence) return;
+        resultImageSharing = false;
+        if (failed && error?.name !== "AbortError") showResultImageFallback(state,false);
+      };
+      try { Promise.resolve(navigator.share(data)).then(() => complete(false),e => complete(true,e)); }
+      catch (e) { complete(true,e); }
+    }
+
+
     function buildHomeShareText() {
       return `${t("title")}\n${t("subtitle")}\n${PUBLIC_URL}`;
     }
