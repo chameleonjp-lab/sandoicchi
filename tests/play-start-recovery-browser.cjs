@@ -35,6 +35,7 @@ async function main(){
        if(window.flaky && window.loads===1) throw new Error("Fixture first import stalled");
        const recordPlayStart=(slug,options)=>{
         const receipt={slug,options};window.calls.push(receipt);
+        if(options.id===window.deferId)throw Error('isolated receipt failure');
         if(!window.acknowledge)return false;
         window.confirmed.push(receipt);return true;
        };
@@ -156,6 +157,22 @@ async function main(){
   await flaky.close();
   const markerOnly=await open('denied&later&modern');
   assert.deepEqual(await markerOnly.evaluate(()=>({loads,calls,denied})),{loads:1,calls:[],denied:true});
+  await markerOnly.close();
+  const stalled=await open('offline');
+  const older='93f1e99b-1546-4a6f-8870-001123456792';
+  const later='93f1e99b-1546-4a6f-8870-001123456793';
+  const prefix='sandoicchi:play-start-handoff:v1:';
+  await stalled.evaluate(async ({older,later})=>{
+   window.deferId=older;
+   handoff.record(older);
+   window.clock+=1000;
+   handoff.record(later);
+   window.offline=false;
+   await handoff.flush();
+  },{older,later});
+  const read=await stalled.evaluate(({older,later,prefix})=>({confirmed,old:JSON.parse(localStorage.getItem(prefix+older))?.startedAt,next:localStorage.getItem(prefix+later)}),{older,later,prefix});
+  assert.deepEqual(read,{confirmed:[{slug:'sandoicchi',options:{id:later,mode:'default',startedAt:begin+1000}}],old:begin,next:null});
+  await stalled.close();
   assert.deepEqual(unexpected,[]);
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': original play receipt survives offline/denied tab close, sends once after durable handoff is possible, no external traffic.');
  }finally{await browser.close();}
