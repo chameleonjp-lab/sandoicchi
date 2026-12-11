@@ -264,6 +264,22 @@ async function main(){
   assert.deepEqual(await repaired.evaluate(()=>confirmed),[{slug:'sandoicchi',options:{id:partialId,mode:'default',startedAt:begin}}]);
   await repaired.close();
   console.log('PASS: failed scans wait 15/30/60 seconds; conflicting and independent receipts stay separate');
+  const during=await open('blockFactory');
+  const newId=await during.evaluate(async()=>{
+    handoff.record(); // Same no-explicit-ID path as the actual game start.
+    await handoff.flush();
+    const prefix='sandoicchi:play-start-handoff:v1:';
+    const ids=Object.keys(localStorage).filter(k=>k.startsWith(prefix));
+    if(ids.length!==1)throw Error('real start should retain one local receipt');
+    return ids[0].slice(prefix.length);
+  });
+  assert.match(newId,/^[0-9a-f-]{36}$/i);
+  assert.deepEqual(await during.evaluate(()=>calls),[]);
+  await during.evaluate(async()=>{window.blockFactory=false;window.clock+=15000;await window.retry();await handoff.flush();});
+  assert.deepEqual(await during.evaluate(()=>confirmed),[{slug:'sandoicchi',options:{id:newId,mode:'default',startedAt:begin}}]);
+  assert.equal(await during.evaluate(id=>localStorage.getItem('sandoicchi:play-start-handoff:v1:'+id),newId),null);
+  await during.close();
+  console.log('PASS: new game start can persist while the backup is unreadable; transfers only once after recovery');
   const flakyId='93f1e99b-1546-4a6f-8870-001123456791';
   const seeded=await open('denied&offline');
   await seeded.evaluate(async id=>{handoff.record(id);await handoff.flush();},flakyId);
