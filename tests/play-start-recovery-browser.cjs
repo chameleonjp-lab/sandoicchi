@@ -8,6 +8,67 @@ const id='93f1e99b-1546-4a6f-8870-001123456789';
 const modernId='93f1e99b-1546-4a6f-8870-001123456790';
 const root=resolve(__dirname,'..');
 const dbName='chameleonjp-lab:pre-client-start-backup:v1:sandoicchi';
+// Load the real game document at both supported origins. A closed routing
+// table serves only fixtures and prevents any production request.
+async function verifyActualStartFlow(browser,engine,html){
+  for(const host of ['chameleonjp-lab.github.io','chameleonjp.com']){
+   const context=await browser.newContext({serviceWorkers:'block',viewport:{width:402,height:874}});
+   try{
+   await context.addInitScript(()=>{
+     window.fixtureStarts=[];
+     const rect=Element.prototype.getBoundingClientRect;
+     Element.prototype.getBoundingClientRect=function(){
+       if(this.id==='gameCanvas'&&window.fixtureFailNext){
+         window.fixtureFailNext=false;
+         throw Error('fixture: first canvas measurement failed');
+       }
+       return rect.call(this);
+     };
+   });
+   await context.route('**/*', async route=>{
+     const u=new URL(route.request().url());
+     if(u.host===host&&u.pathname==='/sandoicchi/')return route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:html});
+     if(u.host===host&&u.pathname==='/chameleonjp_lab/play-start.js') return route.fulfill({status:200,contentType:'text/javascript',body:'export const PLAY_START_DURABLE_HANDOFF=1; export async function recordPlayStart(game,receipt){window.fixtureStarts.push({game,...receipt});return true;}'});
+     if(u.host===host&&u.pathname==='/favicon.ico')return route.fulfill({status:204});
+     return route.abort();
+   });
+   const page=await context.newPage();
+   page.setDefaultTimeout(8000);
+   page.on('dialog',dialog=>dialog.accept());
+   const rows=()=>page.evaluate(()=>window.fixtureStarts);
+   const pending=()=>page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('sandoicchi:play-start-handoff:v1:')));
+   await page.goto('https://'+host+'/sandoicchi/');
+   await page.locator('#btnGoName').waitFor();
+   assert.deepEqual(await rows(),[]);
+   await page.evaluate(()=>{window.fixtureFailNext=true;});
+   await page.locator('#btnGoName').click();
+   await page.locator('#btnErrorHome').waitFor();
+   assert.deepEqual(await rows(),[]);
+   assert.deepEqual(await pending(),[],'failed boot must not journal a start');
+   await page.locator('#btnErrorHome').click();
+   await page.locator('#btnGoName').waitFor();
+   assert.deepEqual(await rows(),[]);
+   await page.locator('#btnGoName').evaluate(btn=>{btn.click();btn.click();});
+   await page.locator('#btnRetire').waitFor();
+   await page.waitForFunction(()=>window.fixtureStarts.length===1);
+   assert.equal((await rows())[0].game,'sandoicchi');
+   await page.locator('#btnRetire').click();
+   await page.locator('#btnRetry').waitFor();
+   assert.equal((await rows()).length,1);
+   await page.locator('#btnRetry').click();
+   await page.locator('#btnGoName').waitFor();
+   assert.equal((await rows()).length,1);
+   await page.locator('#btnGoName').click();
+   await page.locator('#btnRetire').waitFor();
+   await page.waitForFunction(()=>window.fixtureStarts.length===2);
+   const sent=await rows();
+   assert.equal(new Set(sent.map(x=>x.id)).size,2);
+   assert(sent.every(x=>x.game==='sandoicchi'&&x.mode==='default'&&Number.isFinite(x.startedAt)));
+   console.log(engine.name(),host,'home0 error0 retry1 double-click1 retire1 next game2');
+   }finally{await context.close();}
+  }
+}
+
 async function main(){
  const engine=process.env.BROWSER_ENGINE==='webkit'?webkit:chromium;
  const browser=await (engine===webkit?webkit.launch():chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']}));
@@ -15,6 +76,7 @@ async function main(){
  const unexpected=[];
  try{
   const source=await readFile(resolve(root,'index.html'),'utf8');
+  await verifyActualStartFlow(browser,engine,source);
   const start=source.indexOf('    const slug = "sandoicchi";');
   const finish=source.indexOf('    const playStarts=createPlayStartHandoff(window,',start);
   assert.ok(start>=0 && finish>start);
