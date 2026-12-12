@@ -12,7 +12,7 @@ const dbName='chameleonjp-lab:pre-client-start-backup:v1:sandoicchi';
 // table serves only fixtures and prevents any production request.
 async function verifyActualStartFlow(browser,engine,html){
   for(const host of ['chameleonjp-lab.github.io','chameleonjp.com']){
-   const context=await browser.newContext({serviceWorkers:'block',viewport:{width:402,height:874}});
+   const context=await browser.newContext({serviceWorkers:'block',viewport:host==='chameleonjp.com'?{width:874,height:402}:{width:402,height:874}});
    try{
    await context.addInitScript(()=>{
      window.fixtureStarts=[];
@@ -64,7 +64,16 @@ async function verifyActualStartFlow(browser,engine,html){
    const sent=await rows();
    assert.equal(new Set(sent.map(x=>x.id)).size,2);
    assert(sent.every(x=>x.game==='sandoicchi'&&x.mode==='default'&&Number.isFinite(x.startedAt)));
-   console.log(engine.name(),host,'home0 error0 retry1 double-click1 retire1 next game2');
+   await page.waitForFunction(()=>!Object.keys(localStorage).some(k=>k.startsWith('sandoicchi:play-start-handoff:v1:')));
+   await page.reload();
+   await page.locator('#btnGoName').waitFor();
+   assert.deepEqual(await pending(),[],'confirmed starts must stay cleared after reload');
+   assert.deepEqual(await rows(),[],'reload must not submit an already handed-off start');
+   await page.locator('#btnGoName').click();
+   await page.waitForFunction(()=>window.fixtureStarts.length===1);
+   const fresh=(await rows())[0];
+   assert.ok(sent.every(previous=>previous.id!==fresh.id),'a new game after reload needs a new start ID');
+   console.log(engine.name(),host,'home0 error0 retry1 double-click1 retire1 next game2 reload0 new ID');
    }finally{await context.close();}
   }
 }
